@@ -85,6 +85,7 @@ const MENU_PRESET_60: u32 = 1011;
 const MENU_PRESET_80: u32 = 1012;
 const MENU_PRESET_100: u32 = 1013;
 const MENU_EXIT: u32 = 1099;
+const MENU_BACKDROP: u32 = 1005;
 
 // Child Control IDs
 const ID_SLIDER: isize = 2001;
@@ -99,6 +100,11 @@ const ID_DAY_BRI: isize = 2009;
 const ID_NIGHT_TIME: isize = 2010;
 const ID_NIGHT_BRI: isize = 2011;
 const ID_APPLY_BTN: isize = 2012;
+
+mod backdrop;
+
+static BACKDROP_ENABLED: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicBool>> =
+    std::sync::OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Period {
@@ -833,15 +839,19 @@ fn show_tray_menu(hwnd: HWND) {
             .is_some_and(|g| g.as_ref().is_some_and(|r| r.state.auto_schedule))
     });
     let startup_checked = is_startup_enabled();
+    let backdrop_checked = BACKDROP_ENABLED
+        .get()
+        .is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed));
 
     unsafe {
         let Ok(hmenu) = CreatePopupMenu() else { return };
         append_menu_item(hmenu, 0, MENU_ADJUST, "Adjust Brightness", false, true);
         append_menu_item(hmenu, 1, MENU_BLACKOUT, "OLED Blackout Screen", false, false);
-        append_menu_sep(hmenu, 2);
+        append_menu_item(hmenu, 2, MENU_BACKDROP, "OLED Black Bars", backdrop_checked, false);
+        append_menu_sep(hmenu, 3);
         append_menu_item(
             hmenu,
-            3,
+            4,
             MENU_AUTO,
             "Auto Time-Based Brightness",
             auto_checked,
@@ -849,19 +859,19 @@ fn show_tray_menu(hwnd: HWND) {
         );
         append_menu_item(
             hmenu,
-            4,
+            5,
             MENU_STARTUP,
             "Run at Windows Startup",
             startup_checked,
             false,
         );
-        append_menu_sep(hmenu, 5);
-        append_menu_item(hmenu, 6, MENU_PRESET_50, "Preset: 50%", false, false);
-        append_menu_item(hmenu, 7, MENU_PRESET_60, "Preset: 60%", false, false);
-        append_menu_item(hmenu, 8, MENU_PRESET_80, "Preset: 80%", false, false);
-        append_menu_item(hmenu, 9, MENU_PRESET_100, "Preset: 100%", false, false);
-        append_menu_sep(hmenu, 10);
-        append_menu_item(hmenu, 11, MENU_EXIT, "Exit", false, false);
+        append_menu_sep(hmenu, 6);
+        append_menu_item(hmenu, 7, MENU_PRESET_50, "Preset: 50%", false, false);
+        append_menu_item(hmenu, 8, MENU_PRESET_60, "Preset: 60%", false, false);
+        append_menu_item(hmenu, 9, MENU_PRESET_80, "Preset: 80%", false, false);
+        append_menu_item(hmenu, 10, MENU_PRESET_100, "Preset: 100%", false, false);
+        append_menu_sep(hmenu, 11);
+        append_menu_item(hmenu, 12, MENU_EXIT, "Exit", false, false);
 
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
@@ -881,6 +891,13 @@ fn show_tray_menu(hwnd: HWND) {
         match cmd.0 as u32 {
             MENU_ADJUST => toggle_flyout(),
             MENU_BLACKOUT => start_blackout(),
+            MENU_BACKDROP => {
+                if let Some(flag) = BACKDROP_ENABLED.get() {
+                    let next = !flag.load(std::sync::atomic::Ordering::Relaxed);
+                    flag.store(next, std::sync::atomic::Ordering::Relaxed);
+                    backdrop::refresh_backdrop();
+                }
+            }
             MENU_AUTO => toggle_auto_from_tray(),
             MENU_STARTUP => match toggle_startup() {
                 Ok(on) => RT.with(|c| {
@@ -1838,6 +1855,9 @@ fn main() {
         }
         return;
     }
+    let backdrop_enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _ = BACKDROP_ENABLED.set(backdrop_enabled.clone());
+    backdrop::spawn_backdrop(backdrop_enabled);
 
     unsafe {
         let hinst = HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0);
